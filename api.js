@@ -1,7 +1,7 @@
 import axios from "axios";
 
 const API_BASE = "https://jsonplaceholder.typicode.com";
-const DEFAULT_TIMEOUT = 5000; // ms
+const DEFAULT_TIMEOUT = 5000;
 
 const client = axios.create({
   baseURL: API_BASE,
@@ -15,7 +15,6 @@ async function safeGet(path) {
     if (!res || !res.data) throw new Error("Invalid response body");
     return res.data;
   } catch (err) {
-    // wrap errors with friendly message
     if (err.code === "ECONNABORTED") throw new Error("Request timed out");
     if (err.response) {
       throw new Error(`API returned status ${err.response.status}`);

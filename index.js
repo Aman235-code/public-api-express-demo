@@ -1,145 +1,150 @@
-#!/usr/bin/env node
-import { Command } from "commander";
-import chalk from "chalk";
-import { fetchPosts, fetchUsers } from "./api.js";
-import { readCache, writeCache, isCacheFresh, clearCache } from "./cache.js";
+import express from "express";
+import axios from "axios";
+import fs from "fs/promises";
 
-const program = new Command();
-program
-  .name("jsonplaceholder-cli")
-  .description("Small CLI to fetch and view JSONPlaceholder data");
+const app = express();
+const PORT = 4000;
 
-async function ensureData(force = false) {
-  const cache = await readCache();
-  if (!force && isCacheFresh(cache)) return cache.payload;
+const API_BASE = "https://jsonplaceholder.typicode.com";
+const CACHE_FILE = "./cache.json";
+const TTL = 5 * 60 * 1000; // 5 minutes
 
+// -------------------- Cache Helpers --------------------
+async function readCache() {
   try {
-    const [posts, users] = await Promise.all([fetchPosts(), fetchUsers()]);
-
-    // Basic validation
-    if (!Array.isArray(posts) || !Array.isArray(users))
-      throw new Error("One of the endpoints returned malformed data");
-
-    const payload = { posts, users };
-    await writeCache(payload);
-    return payload;
-  } catch (err) {
-    // If we have stale cache, return it with a warning
-    if (cache && cache.payload) {
-      console.warn(
-        chalk.yellow(
-          "Warning: failed to refresh cache, using stale data:",
-          err.message
-        )
-      );
-      return cache.payload;
-    }
-    throw err; // nothing to fall back to
+    const raw = await fs.readFile(CACHE_FILE, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return null;
   }
 }
 
-program
-  .command("list")
-  .description("List posts with optional filters")
-  .option("-u, --user <userId>", "filter by userId")
-  .option("-t, --title <text>", "filter by title containing text")
-  .option("-l, --limit <n>", "limit number of results", parseInt)
-  .action(async (opts) => {
-    try {
-      const data = await ensureData();
-      let posts = data.posts;
-
-      if (opts.user) {
-        const userId = Number(opts.user);
-        if (Number.isNaN(userId)) {
-          console.error(chalk.red("user must be a number"));
-          process.exit(1);
-        }
-        posts = posts.filter((p) => p.userId === userId);
-      }
-
-      if (opts.title) {
-        const q = opts.title.toLowerCase();
-        posts = posts.filter((p) => String(p.title).toLowerCase().includes(q));
-      }
-
-      if (opts.limit) {
-        posts = posts.slice(0, opts.limit);
-      }
-
-      posts.forEach((p) => {
-        console.log(chalk.bold(`#${p.id}`), `user:${p.userId}`);
-        console.log(p.title);
-        console.log(p.body.split("\n")[0]);
-        console.log("---");
-      });
-
-      console.log(chalk.green(`Displayed ${posts.length} posts`));
-    } catch (err) {
-      console.error(chalk.red("Error:"), err.message);
-      process.exit(1);
-    }
-  });
-
-program
-  .command("show <id>")
-  .description("Show detailed view for a single post by ID")
-  .action(async (id) => {
-    try {
-      const data = await ensureData();
-      const pid = Number(id);
-      if (Number.isNaN(pid)) {
-        console.error(chalk.red("id must be a number"));
-        process.exit(1);
-      }
-      const post = data.posts.find((p) => p.id === pid);
-      if (!post) {
-        console.error(chalk.red(`No post found with id ${pid}`));
-        process.exit(1);
-      }
-      const user = data.users.find((u) => u.id === post.userId) || {
-        name: "Unknown",
-      };
-
-      console.log(chalk.bold(`Post #${post.id} — ${post.title}`));
-      console.log(`Author: ${user.name} (id: ${post.userId})`);
-      console.log("");
-      console.log(post.body);
-    } catch (err) {
-      console.error(chalk.red("Error:"), err.message);
-      process.exit(1);
-    }
-  });
-
-program
-  .command("refresh-cache")
-  .description("Force refresh the local cache from the API")
-  .action(async () => {
-    try {
-      await ensureData(true);
-      console.log(chalk.green("Cache refreshed"));
-    } catch (err) {
-      console.error(chalk.red("Failed to refresh cache:"), err.message);
-      process.exit(1);
-    }
-  });
-
-program
-  .command("clear-cache")
-  .description("Remove local cache file")
-  .action(async () => {
-    try {
-      await clearCache();
-      console.log(chalk.green("Cache cleared"));
-    } catch (err) {
-      console.error(chalk.red("Failed to clear cache:"), err.message);
-      process.exit(1);
-    }
-  });
-
-program.parse(process.argv);
-
-// show help if no args
-if (!process.argv.slice(2).length) {
-  program.outputHelp();
+async function writeCache(payload) {
+  const data = { fetchedAt: Date.now(), payload };
+  await fs.writeFile(CACHE_FILE, JSON.stringify(data, null, 2));
 }
+
+function isFresh(cache) {
+  return cache && Date.now() - cache.fetchedAt < TTL;
+}
+
+// -------------------- Main Fetching Logic --------------------
+async function fetchData(forceRefresh = false) {
+  const cache = await readCache();
+
+  // Return fresh cache unless forceRefresh is true
+  if (!forceRefresh && isFresh(cache)) {
+    return cache.payload;
+  }
+
+  try {
+    const [postsRes, usersRes] = await Promise.all([
+      axios.get(`${API_BASE}/posts`, { timeout: 5000 }),
+      axios.get(`${API_BASE}/users`, { timeout: 5000 }),
+    ]);
+
+    if (!Array.isArray(postsRes.data) || !Array.isArray(usersRes.data)) {
+      throw new Error("Malformed API response");
+    }
+
+    const payload = { posts: postsRes.data, users: usersRes.data };
+    await writeCache(payload);
+    return payload;
+  } catch (err) {
+    if (cache) {
+      console.warn("API failed. Using stale cache.");
+      return cache.payload;
+    }
+    throw new Error(`Failed to fetch API: ${err.message}`);
+  }
+}
+
+// -------------------- Routes --------------------
+
+// List posts + filters
+app.get("/posts", async (req, res) => {
+  try {
+    const data = await fetchData();
+    let posts = data.posts;
+
+    if (req.query.userId) {
+      const userId = Number(req.query.userId);
+      posts = posts.filter((p) => p.userId === userId);
+    }
+
+    if (req.query.search) {
+      const key = req.query.search.toLowerCase();
+      posts = posts.filter(
+        (p) =>
+          p.title.toLowerCase().includes(key) ||
+          p.body.toLowerCase().includes(key)
+      );
+    }
+
+    if (req.query.limit) {
+      posts = posts.slice(0, Number(req.query.limit));
+    }
+
+    res.json(posts);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Single post
+app.get("/posts/:id", async (req, res) => {
+  try {
+    const data = await fetchData();
+    const id = Number(req.params.id);
+
+    const post = data.posts.find((p) => p.id === id);
+    if (!post) return res.status(404).json({ error: "Post not found" });
+
+    const user = data.users.find((u) => u.id === post.userId);
+
+    res.json({
+      ...post,
+      author: user?.name || "Unknown",
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Refresh cache (POST method)
+app.post("/refresh", async (req, res) => {
+  try {
+    await fetchData(true);
+    res.json({ message: "Cache refreshed successfully" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// List all users
+app.get("/users", async (req, res) => {
+  try {
+    const data = await fetchData();
+    res.json(data.users);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Single user details
+app.get("/users/:id", async (req, res) => {
+  try {
+    const data = await fetchData();
+    const id = Number(req.params.id);
+    const user = data.users.find((u) => u.id === id);
+
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    res.json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// -------------------- Start Server --------------------
+app.listen(PORT, () => console.log(`API running at http://localhost:${PORT}`));

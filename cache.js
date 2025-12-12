@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 
 const CACHE_FILE = "./cache.json";
-const DEFAULT_TTL_MS = 1000 * 60 * 5; // 5 minutes
+const DEFAULT_TTL_MS = 1000 * 60 * 5;
 
 export async function readCache() {
   try {
@@ -9,7 +9,7 @@ export async function readCache() {
     const data = JSON.parse(raw);
     return data;
   } catch (err) {
-    return null; // no cache yet
+    return null;
   }
 }
 
